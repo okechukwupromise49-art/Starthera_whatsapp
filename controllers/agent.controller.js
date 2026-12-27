@@ -6,7 +6,7 @@ const {
   findOrCreateConversation,
   saveMessage,
   getConversationHistory
-} = require("../services/conversation.services");
+} = require("../services/conversation.service");
 
 const getAgentStatus = (req, res) => {
   res.status(200).json({
