@@ -8,7 +8,7 @@ const {
 
 const { generateAIResponse } = require("../services/ai.service");
 
-const { sendWhatsAppMessage } = require("../services/whatsapp.services");
+const { sendWhatsAppMessage } = require("../services/whatsapp.service");
 
 // Meta webhook verification
 const verifyWebhook = (req, res) => {
