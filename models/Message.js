@@ -51,4 +51,4 @@ messageSchema.index({
 
 const Message = mongoose.model("Message", messageSchema);
 
-module.export = Message;
+module.exports = Message;
