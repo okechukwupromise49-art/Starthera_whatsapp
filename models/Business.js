@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 
 const businessSchema = new mongoose.Schema(
@@ -12,13 +11,11 @@ const businessSchema = new mongoose.Schema(
     whatsappBusinessAccountId: {
       type: String,
       required: true,
-      unique: true,
-      trim: true
+      unique: true
     },
 
     whatsappPhoneNumberId: {
       type: String,
-      trim: true,
       default: ""
     }
   },
