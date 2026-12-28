@@ -1,4 +1,6 @@
 
+const Business = require("../models/Business");
+
 const {
   findOrCreateCustomer,
   findOrCreateConversation,
@@ -27,14 +29,37 @@ const verifyWebhook = (req, res) => {
   return res.sendStatus(403);
 };
 
+// Find or create the business using Meta's WhatsApp Business Account ID
+const findOrCreateBusiness = async (whatsappBusinessAccountId, phoneNumberId) => {
+  const business = await Business.findOneAndUpdate(
+    { whatsappBusinessAccountId },
+    {
+      $set: {
+        whatsappPhoneNumberId: phoneNumberId || ""
+      },
+      $setOnInsert: {
+        name: "STARTHERA Group"
+      }
+    },
+    {
+      new: true,
+      upsert: true,
+      runValidators: true,
+      setDefaultsOnInsert: true
+    }
+  );
+
+  return business;
+};
+
 // Process an incoming customer message
 const processIncomingMessage = async (
   message,
   contact,
-  businessId
+  whatsappBusinessAccountId,
+  phoneNumberId
 ) => {
   try {
-    // We currently support text messages only.
     if (message.type !== "text") {
       console.log("Unsupported message type:", message.type);
       return;
@@ -48,7 +73,18 @@ const processIncomingMessage = async (
 
     console.log("Processing customer message:", customerMessage);
 
-    // 1. Find or create customer
+    // 1. Find or create the business
+    const business = await findOrCreateBusiness(
+      whatsappBusinessAccountId,
+      phoneNumberId
+    );
+
+    // Use MongoDB's internal ObjectId from this point onward
+    const businessId = business._id;
+
+    console.log("Business record:", businessId);
+
+    // 2. Find or create customer
     const customerRecord = await findOrCreateCustomer(
       businessId,
       {
@@ -57,13 +93,13 @@ const processIncomingMessage = async (
       }
     );
 
-    // 2. Find or create conversation
+    // 3. Find or create conversation
     const conversation = await findOrCreateConversation(
       businessId,
       customerRecord._id
     );
 
-    // 3. Save customer message
+    // 4. Save customer message
     await saveMessage(
       businessId,
       conversation._id,
@@ -71,14 +107,14 @@ const processIncomingMessage = async (
       customerMessage
     );
 
-    // 4. Get conversation history
+    // 5. Get conversation history
     const history = await getConversationHistory(
       businessId,
       conversation._id,
       20
     );
 
-    // 5. Generate Gemini response
+    // 6. Generate Gemini response
     const reply = await generateAIResponse(
       customerMessage,
       history.slice(0, -1)
@@ -88,10 +124,10 @@ const processIncomingMessage = async (
       throw new Error("Gemini returned an empty response.");
     }
 
-    // 6. Send response to customer's WhatsApp
+    // 7. Send response to customer's WhatsApp
     await sendWhatsAppMessage(phone, reply);
 
-    // 7. Save AI response
+    // 8. Save AI response
     await saveMessage(
       businessId,
       conversation._id,
@@ -117,17 +153,15 @@ const receiveWebhook = (req, res) => {
     }
 
     const entries = body.entry || [];
-
     const incomingMessages = [];
 
     for (const entry of entries) {
-      const businessId = entry.id;
+      const whatsappBusinessAccountId = entry.id;
       const changes = entry.changes || [];
 
       for (const change of changes) {
         const value = change.value || {};
 
-        // Customer messages
         const messages = value.messages || [];
         const contacts = value.contacts || [];
 
@@ -139,7 +173,8 @@ const receiveWebhook = (req, res) => {
           incomingMessages.push({
             message,
             contact,
-            businessId
+            whatsappBusinessAccountId,
+            phoneNumberId: value.metadata?.phone_number_id
           });
         }
 
@@ -159,18 +194,22 @@ const receiveWebhook = (req, res) => {
     // Acknowledge Meta immediately
     res.sendStatus(200);
 
-    // Process messages after acknowledging the webhook
+    // Process incoming messages
     for (const item of incomingMessages) {
       processIncomingMessage(
         item.message,
         item.contact,
-        item.businessId
+        item.whatsappBusinessAccountId,
+        item.phoneNumberId
       );
     }
 
   } catch (error) {
     console.error("Webhook error:", error);
-    return res.sendStatus(500);
+
+    if (!res.headersSent) {
+      return res.sendStatus(500);
+    }
   }
 };
 
