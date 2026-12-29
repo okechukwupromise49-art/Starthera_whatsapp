@@ -8,7 +8,16 @@ const {
   getConversationHistory
 } = require("../services/conversation.services");
 
-const { generateAIResponse } = require("../services/ai.service");
+
+
+const {
+  createOrUpdateLead
+} = require("../services/lead.service");
+
+const {
+  generateAIResponse,
+  extractLeadInformation
+} = require("../services/ai.service");
 
 const { sendWhatsAppMessage } = require("../services/whatsapp.service");
 
@@ -107,6 +116,7 @@ const processIncomingMessage = async (
       customerMessage
     );
 
+    
     // 5. Get conversation history
     const history = await getConversationHistory(
       businessId,
@@ -114,10 +124,13 @@ const processIncomingMessage = async (
       20
     );
 
+    // Exclude the latest message because it is passed separately
+    const previousHistory = history.slice(0, -1);
+
     // 6. Generate Gemini response
     const reply = await generateAIResponse(
       customerMessage,
-      history.slice(0, -1)
+      previousHistory
     );
 
     if (!reply) {
@@ -138,10 +151,43 @@ const processIncomingMessage = async (
     console.log("AI reply successfully sent to:", phone);
     console.log("AI reply:", reply);
 
+   
+    // 9. Identify and save potential customer lead
+    try {
+      const leadInformation = await extractLeadInformation(
+        customerMessage,
+        previousHistory
+      );
+
+      if (leadInformation.isLead) {
+        const lead = await createOrUpdateLead({
+          businessId,
+          customerId: customerRecord._id,
+          conversationId: conversation._id,
+          service: leadInformation.service,
+          projectDescription: leadInformation.projectDescription,
+          budget: leadInformation.budget,
+          timeline: leadInformation.timeline,
+          notes: leadInformation.notes
+        });
+
+        console.log("Customer lead saved:", lead._id);
+      } else {
+        console.log("No qualified lead identified.");
+      }
+
+    } catch (leadError) {
+      console.error(
+        "Lead processing failed:",
+        leadError.message
+      );
+    }
+
   } catch (error) {
     console.error("AI WhatsApp processing error:", error);
   }
 };
+
 
 // Receive WhatsApp webhook events
 const receiveWebhook = (req, res) => {
