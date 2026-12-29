@@ -1,5 +1,6 @@
 
 require("dotenv").config();
+const startheraKnowledge = require("../Knowledge/starthera-knowledge");
 
 const { GoogleGenAI } = require("@google/genai");
 
@@ -16,19 +17,9 @@ const generateAIResponse = async (message, history = []) => {
   const chat = ai.chats.create({
     model: process.env.GEMINI_MODEL,
     history: conversationHistory,
-    config: {
-      systemInstruction: `
-        You are an intelligent AI customer relationship assistant.
-
-        Your responsibilities:
-        - Understand customer needs.
-        - Communicate naturally and professionally.
-        - Use conversation history to maintain context.
-        - Never invent business information.
-        - Ask questions when information is missing.
-        - Escalate situations requiring human intervention.
-      `
-    }
+   config: {
+  systemInstruction: startheraKnowledge
+}
   });
 
   // Retry Gemini when temporary errors occur
