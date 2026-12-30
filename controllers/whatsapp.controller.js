@@ -8,20 +8,29 @@ const {
   getConversationHistory
 } = require("../services/conversation.services");
 
-
-
 const {
   createOrUpdateLead
 } = require("../services/lead.service");
 
 const {
   generateAIResponse,
-  extractLeadInformation
+  extractLeadInformation,
+  detectHumanHandover
 } = require("../services/ai.service");
 
-const { sendWhatsAppMessage } = require("../services/whatsapp.service");
+const {
+  requestHumanHandover
+} = require("../services/handover.service");
 
-// Meta webhook verification
+const {
+  sendWhatsAppMessage
+} = require("../services/whatsapp.service");
+
+
+// ==========================================
+// 1. META WEBHOOK VERIFICATION
+// ==========================================
+
 const verifyWebhook = (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
@@ -32,14 +41,22 @@ const verifyWebhook = (req, res) => {
     token === process.env.WHATSAPP_VERIFY_TOKEN
   ) {
     console.log("WhatsApp webhook verified!");
+
     return res.status(200).send(challenge);
   }
 
   return res.sendStatus(403);
 };
 
-// Find or create the business using Meta's WhatsApp Business Account ID
-const findOrCreateBusiness = async (whatsappBusinessAccountId, phoneNumberId) => {
+
+// ==========================================
+// 2. FIND OR CREATE BUSINESS
+// ==========================================
+
+const findOrCreateBusiness = async (
+  whatsappBusinessAccountId,
+  phoneNumberId
+) => {
   const business = await Business.findOneAndUpdate(
     { whatsappBusinessAccountId },
     {
@@ -51,17 +68,21 @@ const findOrCreateBusiness = async (whatsappBusinessAccountId, phoneNumberId) =>
       }
     },
     {
-        returnDocument: "after",
-        upsert: true,
-        runValidators: true,
-        setDefaultsOnInsert: true
-      }
+      returnDocument: "after",
+      upsert: true,
+      runValidators: true,
+      setDefaultsOnInsert: true
+    }
   );
 
   return business;
 };
 
-// Process an incoming customer message
+
+// ==========================================
+// 3. PROCESS INCOMING CUSTOMER MESSAGE
+// ==========================================
+
 const processIncomingMessage = async (
   message,
   contact,
@@ -69,8 +90,14 @@ const processIncomingMessage = async (
   phoneNumberId
 ) => {
   try {
+
+    // Only process text messages for now
     if (message.type !== "text") {
-      console.log("Unsupported message type:", message.type);
+      console.log(
+        "Unsupported message type:",
+        message.type
+      );
+
       return;
     }
 
@@ -80,20 +107,26 @@ const processIncomingMessage = async (
 
     const phone = message.from;
 
-    console.log("Processing customer message:", customerMessage);
+    console.log(
+      "Processing customer message:",
+      customerMessage
+    );
 
-    // 1. Find or create the business
+
+    // STEP 1: Find or create business
+
     const business = await findOrCreateBusiness(
       whatsappBusinessAccountId,
       phoneNumberId
     );
 
-    // Use MongoDB's internal ObjectId from this point onward
     const businessId = business._id;
 
     console.log("Business record:", businessId);
 
-    // 2. Find or create customer
+
+    // STEP 2: Find or create customer
+
     const customerRecord = await findOrCreateCustomer(
       businessId,
       {
@@ -102,13 +135,17 @@ const processIncomingMessage = async (
       }
     );
 
-    // 3. Find or create conversation
+
+    // STEP 3: Find or create conversation
+
     const conversation = await findOrCreateConversation(
       businessId,
       customerRecord._id
     );
 
-    // 4. Save customer message
+
+    // STEP 4: Save incoming customer message
+
     await saveMessage(
       businessId,
       conversation._id,
@@ -116,31 +153,87 @@ const processIncomingMessage = async (
       customerMessage
     );
 
-    
-    // 5. Get conversation history
+
+    // STEP 5: Get conversation history
+
     const history = await getConversationHistory(
       businessId,
       conversation._id,
       20
     );
 
-    // Exclude the latest message because it is passed separately
+    // Exclude latest message because it is passed separately
     const previousHistory = history.slice(0, -1);
 
-    // 6. Generate Gemini response
+
+    // STEP 6: Check whether a human is already handling
+    // this conversation
+
+    if (
+      conversation.status === "HUMAN_HANDOVER" ||
+      conversation.assignedTo === "human"
+    ) {
+      console.log(
+        "Human is handling this conversation. AI reply skipped."
+      );
+
+      return;
+    }
+
+
+    // STEP 7: Detect whether human assistance is needed
+
+    const handover = await detectHumanHandover(
+      customerMessage,
+      previousHistory
+    );
+
+    if (handover.needsHuman) {
+
+      console.log(
+        "Human assistance requested:",
+        handover.reason
+      );
+
+      await requestHumanHandover({
+        businessId,
+        conversationId: conversation._id,
+        customer: customerRecord,
+        reason: handover.reason
+      });
+
+      console.log(
+        "Conversation successfully transferred to human."
+      );
+
+      return;
+    }
+
+
+    // STEP 8: Generate AI response
+
     const reply = await generateAIResponse(
       customerMessage,
       previousHistory
     );
 
     if (!reply) {
-      throw new Error("Gemini returned an empty response.");
+      throw new Error(
+        "Gemini returned an empty response."
+      );
     }
 
-    // 7. Send response to customer's WhatsApp
-    await sendWhatsAppMessage(phone, reply);
 
-    // 8. Save AI response
+    // STEP 9: Send AI response to customer's WhatsApp
+
+    await sendWhatsAppMessage(
+      phone,
+      reply
+    );
+
+
+    // STEP 10: Save AI response in MongoDB
+
     await saveMessage(
       businessId,
       conversation._id,
@@ -148,70 +241,111 @@ const processIncomingMessage = async (
       reply
     );
 
-    console.log("AI reply successfully sent to:", phone);
+    console.log(
+      "AI reply successfully sent to:",
+      phone
+    );
+
     console.log("AI reply:", reply);
 
-   
-    // 9. Identify and save potential customer lead
+
+    // STEP 11: Extract and save potential customer lead
+
     try {
+
       const leadInformation = await extractLeadInformation(
         customerMessage,
         previousHistory
       );
 
       if (leadInformation.isLead) {
+
         const lead = await createOrUpdateLead({
           businessId,
           customerId: customerRecord._id,
           conversationId: conversation._id,
           service: leadInformation.service,
-          projectDescription: leadInformation.projectDescription,
+          projectDescription:
+            leadInformation.projectDescription,
           budget: leadInformation.budget,
           timeline: leadInformation.timeline,
           notes: leadInformation.notes
         });
 
-        console.log("Customer lead saved:", lead._id);
+        console.log(
+          "Customer lead saved:",
+          lead._id
+        );
+
       } else {
-        console.log("No qualified lead identified.");
+
+        console.log(
+          "No qualified lead identified."
+        );
+
       }
 
     } catch (leadError) {
+
       console.error(
         "Lead processing failed:",
         leadError.message
       );
+
     }
 
   } catch (error) {
-    console.error("AI WhatsApp processing error:", error);
+
+    console.error(
+      "AI WhatsApp processing error:",
+      error
+    );
+
   }
 };
 
 
-// Receive WhatsApp webhook events
+// ==========================================
+// 4. RECEIVE WHATSAPP WEBHOOK EVENTS
+// ==========================================
+
 const receiveWebhook = (req, res) => {
+
   try {
+
     const body = req.body;
 
-    if (body.object !== "whatsapp_business_account") {
+    if (
+      body.object !== "whatsapp_business_account"
+    ) {
       return res.sendStatus(404);
     }
 
     const entries = body.entry || [];
+
     const incomingMessages = [];
 
+
     for (const entry of entries) {
+
       const whatsappBusinessAccountId = entry.id;
+
       const changes = entry.changes || [];
 
+
       for (const change of changes) {
+
         const value = change.value || {};
 
         const messages = value.messages || [];
+
         const contacts = value.contacts || [];
 
+
+        // Collect incoming messages
+
         for (const message of messages) {
+
           const contact = contacts.find(
             item => item.wa_id === message.from
           );
@@ -220,44 +354,69 @@ const receiveWebhook = (req, res) => {
             message,
             contact,
             whatsappBusinessAccountId,
-            phoneNumberId: value.metadata?.phone_number_id
+            phoneNumberId:
+              value.metadata?.phone_number_id
           });
+
         }
 
-        // Delivery and sent status updates
+
+        // Log WhatsApp delivery status updates
+
         const statuses = value.statuses || [];
 
         for (const status of statuses) {
+
           console.log(
             "WhatsApp delivery status:",
             status.status,
             status.recipient_id
           );
+
         }
+
       }
+
     }
 
+
     // Acknowledge Meta immediately
+
     res.sendStatus(200);
 
+
     // Process incoming messages
+
     for (const item of incomingMessages) {
+
       processIncomingMessage(
         item.message,
         item.contact,
         item.whatsappBusinessAccountId,
         item.phoneNumberId
       );
+
     }
 
   } catch (error) {
-    console.error("Webhook error:", error);
+
+    console.error(
+      "Webhook error:",
+      error
+    );
 
     if (!res.headersSent) {
       return res.sendStatus(500);
     }
+
   }
+
 };
+
+
+// ==========================================
+// 5. EXPORT CONTROLLER FUNCTIONS
+// ==========================================
 
 module.exports = {
   verifyWebhook,

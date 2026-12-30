@@ -30,7 +30,9 @@ const findOrCreateConversation = async (businessId, customerId, channel = "whats
     businessId,
     customerId,
     channel,
-    status: "ACTIVE"
+    status: {
+  $in: ["ACTIVE", "HUMAN_HANDOVER"]
+}
   }).sort({ createdAt: -1 });
 
   if (!conversation) {

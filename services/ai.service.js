@@ -62,6 +62,8 @@ const generateAIResponse = async (message, history = []) => {
   }
 };
 
+
+
 // Identify potential customer leads from conversations
 const extractLeadInformation = async (message, history = []) => {
   const conversation = history.map((item) => {
@@ -155,7 +157,98 @@ RULES:
   }
 };
 
+
+
+// Detect when a customer needs assistance from a human
+const detectHumanHandover = async (message, history = []) => {
+  const conversation = history.map((item) => {
+    const speaker =
+      item.sender === "ai" ? "STARTHERA Assistant" : "Customer";
+
+    return `${speaker}: ${item.content}`;
+  }).join("\n");
+
+  const prompt = `
+You are a human-handover detection assistant for STARTHERA GROUP.
+
+Analyse this customer conversation and determine whether a
+human team member should take over.
+
+CONVERSATION:
+${conversation}
+
+LATEST CUSTOMER MESSAGE:
+${message}
+
+Return valid JSON with exactly these fields:
+
+{
+  "needsHuman": false,
+  "reason": ""
+}
+
+RULES:
+
+1. Set needsHuman to true if the customer explicitly asks
+   to speak with a human, staff member, manager or representative.
+
+2. Set needsHuman to true if the customer has a serious complaint,
+   a sensitive issue, a payment dispute, or a situation requiring
+   human judgement.
+
+3. Set needsHuman to true if the customer specifically requests
+   a human negotiation or intervention that the AI should not handle.
+
+4. Do not trigger handover for ordinary greetings, routine service
+   questions, general enquiries or normal requests for quotations.
+
+5. Do not assume every potential customer needs a human.
+
+6. If handover is needed, give a short reason based on the
+   customer's actual message.
+
+7. Do not invent information.
+
+8. Return JSON only. No Markdown or explanations.
+`;
+
+  try {
+    const response = await ai.models.generateContent({
+      model: process.env.GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json"
+      }
+    });
+
+    if (!response.text) {
+      throw new Error("Gemini returned empty handover information.");
+    }
+
+    const result = JSON.parse(response.text);
+
+    return {
+      needsHuman: result.needsHuman === true,
+      reason: result.reason || ""
+    };
+
+  } catch (error) {
+    console.error(
+      "Human handover detection failed:",
+      error.message
+    );
+
+    // If detection fails, allow the normal AI workflow to continue.
+    return {
+      needsHuman: false,
+      reason: ""
+    };
+  }
+};
+
+
 module.exports = {
   generateAIResponse,
-  extractLeadInformation
+  extractLeadInformation,
+  detectHumanHandover
 };
